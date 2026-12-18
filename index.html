@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>JARVIS — Quest 3 Smart Home</title>
+<style>
+:root{--cyan:#48dfff;--blue:#087bff;--glass:rgba(5,17,32,.82);--line:rgba(72,223,255,.42)}
+*{box-sizing:border-box}body{margin:0;background:#030912;color:#eafaff;font-family:Arial,Helvetica,sans-serif;overflow:hidden}
+#scene{position:fixed;inset:0}canvas{display:block}
+#hud{position:fixed;inset:0;pointer-events:none}
+.panel{pointer-events:auto;background:var(--glass);border:1px solid var(--line);box-shadow:0 0 24px #087bff22,inset 0 0 18px #087bff13;backdrop-filter:blur(12px);border-radius:14px}
+#top{position:absolute;top:12px;left:12px;right:12px;display:flex;align-items:center;justify-content:space-between;padding:10px 14px;gap:10px}
+.brand{font-weight:800;letter-spacing:3px;color:var(--cyan);text-shadow:0 0 12px #00bfff}
+#status{font-size:12px;color:#a8c8d8}
+#controls{position:absolute;left:12px;top:76px;width:min(310px,calc(100vw - 24px));padding:14px}
+h2{font-size:14px;letter-spacing:2px;color:var(--cyan);margin:0 0 10px}
+button{background:linear-gradient(135deg,#0c4d80,#09233e);color:#eafaff;border:1px solid #36cfff88;border-radius:9px;padding:10px 12px;font-weight:700;cursor:pointer;margin:3px}
+button:active{transform:scale(.98)}button.primary{background:linear-gradient(135deg,#087bff,#04b9d5)}
+button:disabled{opacity:.45}
+.small{font-size:11px;color:#9ab7c7;line-height:1.45}
+#log{height:100px;overflow:auto;font-size:12px;color:#bcefff;line-height:1.5;border-top:1px solid #1c4961;margin-top:9px;padding-top:8px}
+#commandBox{display:flex;gap:5px;margin-top:8px}input{min-width:0;flex:1;background:#061626;border:1px solid #28617d;color:white;border-radius:8px;padding:9px}
+#tabletHint{position:absolute;bottom:12px;left:12px;right:12px;text-align:center;font-size:12px;color:#b8d8e8;text-shadow:0 2px 8px #000}
+#toast{position:absolute;top:76px;right:12px;padding:10px 14px;max-width:260px;display:none}
+@media(max-width:600px){#controls{top:auto;bottom:54px;width:calc(100vw - 24px)}#log{height:60px}#tabletHint{bottom:8px}#top{top:8px}}
+</style>
+</head>
+<body>
+<div id="scene"></div>
+<div id="hud">
+  <div id="top" class="panel"><div class="brand">J.A.R.V.I.S.</div><div id="status">SYSTEM STANDBY · DESKTOP PREVIEW</div></div>
+  <div id="controls" class="panel">
+    <h2>HOUSE SYSTEMS</h2>
+    <button class="primary" id="enterVR">ENTER VR HOUSE</button>
+    <button id="switchReality">SWITCH TO PASSTHROUGH</button>
+    <button id="voiceBtn">ENABLE VOICE</button>
+    <div class="small" style="margin-top:7px">Say <b>“Jarvis”</b> to wake the assistant, then say a command. Voice recognition depends on Quest Browser support and microphone permission.</div>
+    <div id="commandBox"><input id="commandInput" placeholder="Type a command…"><button id="sendCommand">SEND</button></div>
+    <div id="log" aria-live="polite">JARVIS: All systems are ready, sir.</div>
+    <div class="small">Commands: lights on/off · garage open/close · security on/off · open suit bay · open elevator · reactor on/off · red alert · night mode · status report</div>
+  </div>
+  <div id="toast" class="panel"></div>
+  <div id="tabletHint">Quest: use controller trigger to grab the floating tablet. Desktop: click the tablet.</div>
+</div>
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+
+const host=document.getElementById('scene');
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0x071321);
+const camera=new THREE.PerspectiveCamera(70,innerWidth/innerHeight,.05,100);
+camera.position.set(0,1.65,4.8);
+const renderer=new THREE.WebGLRenderer({antialias:true,alpha:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));renderer.setSize(innerWidth,innerHeight);
+renderer.xr.enabled=true;renderer.outputColorSpace=THREE.SRGBColorSpace;
+host.appendChild(renderer.domElement);
+scene.add(new THREE.HemisphereLight(0x9edfff,0x172235,2.1));
+const key=new THREE.DirectionalLight(0xc8eeff,2.4);key.position.set(2,5,3);scene.add(key);
+const blueLight=new THREE.PointLight(0x078bff,18,12);blueLight.position.set(0,2.4,0);scene.add(blueLight);
+const cyanLight=new THREE.PointLight(0x00d9ff,8,8);cyanLight.position.set(-3,2,0);scene.add(cyanLight);
+
+const mat=(color,metalness=0,roughness=.45,emissive=0x000000)=>new THREE.MeshStandardMaterial({color,metalness,roughness,emissive,emissiveIntensity:1});
+const floorMat=mat(0x101e2b,.65,.28),wallMat=mat(0x172a3a,.55,.3),glassMat=new THREE.MeshPhysicalMaterial({color:0x4acbff,metalness:.2,roughness:.08,transparent:true,opacity:.16,transmission:.3});
+const glowMat=mat(0x0b8dff,.4,.2,0x087dff),whiteMat=mat(0xc8e8f4,.45,.25);
+function box(parent,w,h,d,material,x,y,z){const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),material);m.position.set(x,y,z);parent.add(m);return m}
+function line(parent,a,b,color=0x18cfff){const g=new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(...a),new THREE.Vector3(...b)]);const o=new THREE.Line(g,new THREE.LineBasicMaterial({color,transparent:true,opacity:.65}));parent.add(o);return o}
+const house=new THREE.Group();scene.add(house);
+// floor and ceiling
+box(house,12,.18,12,floorMat,0,-.12,0);
+box(house,12,.12,12,wallMat,0,4.2,0);
+// back wall, side walls, panoramic front glass
+box(house,12,4,.18,wallMat,0,2,-5.9);
+box(house,.18,4,12,wallMat,-5.9,2,0);
+box(house,.18,4,12,wallMat,5.9,2,0);
+box(house,11.6,3.8,.05,glassMat,0,2,-5.78);
+for(let x=-5;x<=5;x+=2.5)line(house,[x,.1,-5.72],[x,4,-5.72],0x36cfff);
+// panoramic window mullions
+for(let x=-5.8;x<=5.8;x+=2.9)box(house,.045,3.9,.07,glowMat,x,2,-5.7);
+// glowing ceiling strips
+for(let x of [-4.5,0,4.5])box(house,.035,.025,9,glowMat,x,4.12,0);
+// lounge platform and sofa
+box(house,4,.22,1.4,mat(0x182c42,.25,.65),0,.18,-1.6);
+box(house,3.7,.65,.55,mat(0x263d52,.1,.7),0,.58,-2.05);
+for(let x of [-1.6,1.6])box(house,.35,.65,.55,mat(0x263d52,.1,.7),x,.58,-1.55);
+// central holographic reactor
+const core=new THREE.Group();core.position.set(0,1.5,-.25);house.add(core);
+const orb=new THREE.Mesh(new THREE.SphereGeometry(.28,32,24),new THREE.MeshStandardMaterial({color:0x8cf6ff,emissive:0x00aaff,emissiveIntensity:3,metalness:.5,roughness:.1}));core.add(orb);
+for(let r of [.48,.65,.82]){const ring=new THREE.Mesh(new THREE.TorusGeometry(r,.018,8,80),glowMat);ring.rotation.x=Math.PI/2;core.add(ring)}
+// console
+box(house,2.2,.9,.65,mat(0x0b1927,.8,.22),0,.48,1.5);
+box(house,1.8,.025,.4,glowMat,0,.95,1.48);
+for(let x=-.65;x<=.66;x+=.33)box(house,.025,.015,.3,whiteMat,x,.98,1.48);
+// garage door on right wall area
+const garage=new THREE.Group();house.add(garage);garage.position.set(5.78,1.25,-2.5);
+const garageDoor=box(garage,.08,2.5,3.4,mat(0x233b50,.7,.28),0,0,0);
+for(let z=-1.3;z<=1.31;z+=.32)box(garage,.11,.035,.035,glowMat,.05,0,z);
+let garageOpen=false;
+// floor guide rings
+for(let z of [2.8,3.3]){const ring=new THREE.Mesh(new THREE.TorusGeometry(1.1,.012,8,80),glowMat);ring.rotation.x=-Math.PI/2;ring.position.set(0,.01,z);house.add(ring)}
+// Additional smart-home systems: suit bay, security field, lift and wall displays.
+const suitBay=new THREE.Group();suitBay.position.set(-4.65,0,-2.1);house.add(suitBay);
+box(suitBay,1.15,2.9,.16,mat(0x091725,.8,.25),0,1.45,0);
+box(suitBay,.95,2.65,.08,glassMat,0,1.45,.1);
+for(let x of [-.48,.48])box(suitBay,.045,2.7,.08,glowMat,x,1.45,.16);
+const suit=new THREE.Group();suit.position.set(0,1.5,.28);suitBay.add(suit);
+const armor=mat(0x9c1722,.8,.22),gold=mat(0xd69a32,.8,.2),arc=mat(0x8ffaff,.3,.12,0x00cfff);
+box(suit,.48,.72,.24,armor,0,0,0);
+const chest=new THREE.Mesh(new THREE.CircleGeometry(.105,32),arc);chest.position.set(0,.04,.132);suit.add(chest);
+for(let x of [-.32,.32]){const arm=box(suit,.16,.68,.18,armor,x,-.02,0);arm.rotation.z=x<0?-.16:.16;box(suit,.2,.18,.2,gold,x,-.4,0)}
+box(suit,.32,.3,.28,gold,0,.52,0);
+const helmet=new THREE.Mesh(new THREE.SphereGeometry(.19,24,16),armor);helmet.position.y=.55;suit.add(helmet);
+const eyeMat=mat(0x7ffaff,.2,.1,0x00bfff);for(let x of [-.075,.075])box(suit,.07,.025,.015,eyeMat,x,.57,.17);
+const suitDoor=box(suitBay,1.12,2.9,.1,mat(0x12283a,.8,.25),0,1.45,.28);suitDoor.position.x=0;
+let suitBayOpen=false;
+const lift=new THREE.Group();lift.position.set(0,0,-5.55);house.add(lift);
+box(lift,1.65,2.8,.16,mat(0x071522,.8,.22),0,1.4,0);
+const liftL=box(lift,.78,2.55,.09,mat(0x31546b,.7,.22),-.4,1.4,.1);
+const liftR=box(lift,.78,2.55,.09,mat(0x31546b,.7,.22),.4,1.4,.1);
+for(let x of [-.8,.8])box(lift,.035,2.65,.05,glowMat,x,1.4,.17);
+let liftOpen=false;
+const security=new THREE.Group();house.add(security);
+const shield=new THREE.Mesh(new THREE.SphereGeometry(5.4,32,24),new THREE.MeshBasicMaterial({color:0x14bfff,wireframe:true,transparent:true,opacity:.08,side:THREE.BackSide}));
+shield.position.y=1.8;security.add(shield);security.visible=false;
+const wallScreens=new THREE.Group();wallScreens.position.set(3.2,2.35,-5.68);house.add(wallScreens);
+box(wallScreens,1.7,1.05,.06,mat(0x03111e,.4,.12,0x003c64),0,0,0);
+for(let i=0;i<4;i++){box(wallScreens,1.35,.025,.02,glowMat,0,.32-i*.2,.045)}
+addTextSprite(wallScreens,'HOME SYSTEMS',0,.02,.06,27);
+let reactorActive=true,securityActive=false,ambience='normal';
+// floating tablet with screen and command cards
+const tablet=new THREE.Group();scene.add(tablet);tablet.position.set(-1.25,1.35,1.25);tablet.rotation.set(-.12,.22,0);
+const tabletBody=box(tablet,.92,.62,.055,mat(0x101c2b,.85,.2),0,0,0);
+const screen=box(tablet,.84,.53,.012,mat(0x04172b,.35,.15,0x003d68),0,0,.035);
+const screenFrame=box(tablet,.035,.53,.015,glowMat,-.42,0,.044);
+const screenFrame2=box(tablet,.035,.53,.015,glowMat,.42,0,.044);
+function addTextSprite(parent,text,x,y,z,size=48,color='#79eaff'){
+ const c=document.createElement('canvas');c.width=512;c.height=128;const ctx=c.getContext('2d');ctx.clearRect(0,0,512,128);ctx.fillStyle=color;ctx.font='bold '+size+'px Arial';ctx.textAlign='center';ctx.fillText(text,256,78);
+ const tex=new THREE.CanvasTexture(c);const s=new THREE.Sprite(new THREE.SpriteMaterial({map:tex,transparent:true}));s.scale.set(.72,.18,1);s.position.set(x,y,z);parent.add(s);return s;
+}
+addTextSprite(tablet,'JARVIS COMMANDS',0,.19,.052,38);
+addTextSprite(tablet,'LIGHTS ON / OFF',0,.055,.052,29);
+addTextSprite(tablet,'GARAGE OPEN / CLOSE',0,-.065,.052,26);
+addTextSprite(tablet,'PASSTHROUGH / HOUSE',0,-.18,.052,25);
+// Four tactile command strips on the tablet; point and trigger to run them in VR.
+const tabletActions=[
+ ['LIGHTS TOGGLE','lights toggle'],
+ ['GARAGE DOOR','garage toggle'],
+ ['SECURITY MODE','security toggle'],
+ ['SUIT BAY','suit bay toggle'],
+ ['LIFT DOORS','lift toggle'],
+ ['REACTOR','reactor toggle']
+];
+tabletActions.forEach((item,i)=>{
+ const col=i%2,row=Math.floor(i/2);
+ const b=box(tablet,.37,.075,.018,mat(0x0a3550,.55,.25,0x003c55),col===0?-.2:.2,-.255-row*.095,.06);
+ b.userData.command=item[1];b.userData.isTabletButton=true;
+ const label=addTextSprite(tablet,item[0],col===0?-.2:.2,-.255-row*.095,.073,17);
+ label.scale.set(.34,.045,1);
+});
+tablet.visible=true;
+// interaction ray
+const raycaster=new THREE.Raycaster();const tempMatrix=new THREE.Matrix4();
+const controllers=[];
+for(let i=0;i<2;i++){const c=renderer.xr.getController(i);scene.add(c);controllers.push(c);const ray=new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0,0,0),new THREE.Vector3(0,0,-3)]),new THREE.LineBasicMaterial({color:0x54dcff,transparent:true,opacity:.55}));c.add(ray);c.addEventListener('selectstart',()=>{raycaster.setFromXRController(c);const hits=raycaster.intersectObject(tablet,true);const action=hits.find(h=>h.object.userData?.isTabletButton);if(action){doCommand(action.object.userData.command);return}grabTablet(c)});c.addEventListener('selectend',()=>releaseTablet(c))}
+let grabbedBy=null;
+function grabTablet(controller){raycaster.setFromXRController(controller);const hits=raycaster.intersectObject(tablet,true);if(hits.length){grabbedBy=controller;controller.attach(tablet)}}
+function releaseTablet(controller){if(grabbedBy===controller){scene.attach(tablet);grabbedBy=null}}
+renderer.domElement.addEventListener('pointerdown',e=>{if(renderer.xr.isPresenting)return;const r=renderer.domElement.getBoundingClientRect();const p=new THREE.Vector2((e.clientX-r.left)/r.width*2-1,-((e.clientY-r.top)/r.height)*2+1);raycaster.setFromCamera(p,camera);const hits=raycaster.intersectObject(tablet,true);const action=hits.find(h=>h.object.userData?.isTabletButton);if(action){doCommand(action.object.userData.command);return}if(hits.length){tablet.position.set(-1.25,1.35,1.25);tablet.rotation.set(-.12,.22,0);say('Tablet selected. Commands are displayed on screen.')}});
+function log(msg){const el=document.getElementById('log');el.innerHTML+=`<br>${msg}`;el.scrollTop=el.scrollHeight}
+function toast(msg){const el=document.getElementById('toast');el.textContent=msg;el.style.display='block';clearTimeout(toast.t);toast.t=setTimeout(()=>el.style.display='none',2500)}
+function speak(text){if('speechSynthesis'in window){speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(text);u.rate=.96;u.pitch=.9;speechSynthesis.speak(u)}}
+function say(text){log('JARVIS: '+text);speak(text);toast(text)}
+let lightsOn=true;
+function setLights(on){lightsOn=on;blueLight.intensity=on?18:0.2;cyanLight.intensity=on?8:.1;house.traverse(o=>{if(o.material===glowMat)o.material.emissiveIntensity=on?1:.12});say(on?'Illumination restored, sir.':'Lighting reduced, sir.')}
+function setGarage(open){garageOpen=open;garageDoor.position.y=open?2.2:0; say(open?'Garage door opening.':'Garage door closing.')}
+function doCommand(raw){const c=raw.toLowerCase().replace(/[.!?,]/g,'').trim();if(!c)return;
+ if(c==='lights toggle'){setLights(!lightsOn);return}
+ if(c==='garage toggle'){setGarage(!garageOpen);return}
+ if(c==='security toggle'||c.includes('security on')||c.includes('activate security')){securityActive=!securityActive;security.visible=securityActive;say(securityActive?'Perimeter security activated.':'Perimeter security deactivated.');return}
+ if(c==='suit bay toggle'||c.includes('open suit bay')||c.includes('activate suit bay')){suitBayOpen=!suitBayOpen;suitDoor.position.x=suitBayOpen?1.25:0;say(suitBayOpen?'Suit bay opened. Armor is ready.':'Suit bay sealed.');return}
+ if(c==='lift toggle'||c.includes('open lift')||c.includes('open elevator')){liftOpen=!liftOpen;liftL.position.x=liftOpen?-.82:-.4;liftR.position.x=liftOpen?.82:.4;say(liftOpen?'Elevator doors opening.':'Elevator doors closing.');return}
+ if(c==='reactor toggle'||c.includes('reactor on')||c.includes('activate reactor')){reactorActive=!reactorActive;orb.visible=reactorActive;core.children.forEach(o=>{if(o!==orb)o.visible=reactorActive});say(reactorActive?'Arc reactor online.':'Arc reactor on standby.');return}
+ if(c.includes('red alert')){securityActive=true;security.visible=true;setLights(false);say('Red alert. Security field active.');return}
+ if(c.includes('good morning')||c.includes('morning mode')){setLights(true);setGarage(false);say('Good morning, sir. House systems set to daytime mode.');return}
+ if(c.includes('night mode')){setLights(false);setGarage(false);say('Night mode activated.');return}
+ if(c==='jarvis'||c.includes('hey jarvis')){say('Yes sir.');return}
+ if(c.includes('lights on')||c.includes('turn on the lights')||c.includes('illuminate')){setLights(true);return}
+ if(c.includes('lights off')||c.includes('turn off the lights')||c.includes('dim the lights')){setLights(false);return}
+ if(c.includes('open garage')){setGarage(true);return}
+ if(c.includes('close garage')){setGarage(false);return}
+ if(c.includes('open suit')){doCommand('open suit bay');return}
+ if(c.includes('close suit')){suitBayOpen=false;suitDoor.position.x=0;say('Suit bay sealed.');return}
+ if(c.includes('open elevator')||c.includes('open lift')){doCommand('open lift');return}
+ if(c.includes('close elevator')||c.includes('close lift')){liftOpen=false;liftL.position.x=-.4;liftR.position.x=.4;say('Elevator doors closing.');return}
+ if(c.includes('security off')||c.includes('deactivate security')){securityActive=false;security.visible=false;say('Perimeter security deactivated.');return}
+ if(c.includes('reactor off')||c.includes('standby reactor')){reactorActive=false;orb.visible=false;core.children.forEach(o=>{if(o!==orb)o.visible=false});say('Arc reactor on standby.');return}
+ if(c.includes('show tablet')||c.includes('bring tablet')){tablet.visible=true;say('Tablet displayed, sir.');return}
+ if(c.includes('hide tablet')){tablet.visible=false;say('Tablet hidden, sir.');return}
+ if(c==='help'||c.includes('what can you do')){say('I can control lights, garage, security, suit bay, elevator, reactor, and reality mode.');return}
+ if(c.includes('passthrough')||c.includes('see through')){switchReality('ar');return}
+ if(c.includes('return to house')||c.includes('virtual house')||c.includes('house mode')){switchReality('vr');return}
+ if(c.includes('status report')||c.includes('system status')){say(`Systems report. Lights ${lightsOn?'on':'dimmed'}. Garage ${garageOpen?'open':'closed'}. Security ${securityActive?'active':'standby'}. Suit bay ${suitBayOpen?'open':'closed'}. Reactor ${reactorActive?'online':'standby'}.`);return}
+ say('I did not recognise that command, sir. Please check the tablet.');
+}
+let recognition=null, listening=false, wake=false;
+function enableVoice(){const SR=window.SpeechRecognition||window.webkitSpeechRecognition;if(!SR){say('Voice recognition is not available in this browser. Please use the command box or tablet.');return}
+ if(listening){recognition.stop();return}
+ recognition=new SR();recognition.lang='en-GB';recognition.continuous=true;recognition.interimResults=false;
+ recognition.onstart=()=>{listening=true;document.getElementById('voiceBtn').textContent='STOP VOICE';document.getElementById('status').textContent='MICROPHONE ACTIVE'};
+ recognition.onend=()=>{listening=false;document.getElementById('voiceBtn').textContent='ENABLE VOICE';document.getElementById('status').textContent=renderer.xr.isPresenting?'XR SESSION ACTIVE':'SYSTEM READY'};
+ recognition.onerror=e=>{log('VOICE: '+e.error);};
+ recognition.onresult=e=>{for(let i=e.resultIndex;i<e.results.length;i++){if(!e.results[i].isFinal)continue;const words=e.results[i][0].transcript.toLowerCase().trim();log('YOU: '+words);
+ if(!wake){if(words.includes('jarvis')){wake=true;say('Yes sir.');const rest=words.replace(/.*?jarvis/,'').trim();if(rest)doCommand(rest);setTimeout(()=>wake=false,9000)}}
+ else{doCommand(words);wake=false}
+ }};
+ try{recognition.start()}catch(err){say('Microphone could not start. Please try again.')}
+}
+document.getElementById('voiceBtn').onclick=enableVoice;
+document.getElementById('sendCommand').onclick=()=>{const i=document.getElementById('commandInput');doCommand(i.value);i.value=''};
+document.getElementById('commandInput').addEventListener('keydown',e=>{if(e.key==='Enter')document.getElementById('sendCommand').click()});
+async function switchReality(mode){
+ try{
+  if(renderer.xr.isPresenting){await renderer.xr.getSession().end()}
+  const supported=await navigator.xr?.isSessionSupported(mode==='ar'?'immersive-ar':'immersive-vr');
+  if(!supported){say(mode==='ar'?'Passthrough mode is not supported by this browser or device.':'VR mode is not supported by this browser.');return}
+  const session=await navigator.xr.requestSession(mode==='ar'?'immersive-ar':'immersive-vr',{
+    optionalFeatures:['local-floor','bounded-floor','hand-tracking','dom-overlay'],domOverlay:{root:document.getElementById('hud')}
+  });
+  if(mode==='ar'){scene.background=null;renderer.setClearColor(0x000000,0);house.visible=false;document.getElementById('switchReality').textContent='RETURN TO VIRTUAL HOUSE';}
+  else{scene.background=new THREE.Color(0x071321);renderer.setClearColor(0x000000,1);house.visible=true;document.getElementById('switchReality').textContent='SWITCH TO PASSTHROUGH';}
+  await renderer.xr.setSession(session);
+  document.getElementById('status').textContent=mode==='ar'?'PASSTHROUGH ACTIVE':'VIRTUAL HOUSE ACTIVE';
+  session.addEventListener('end',()=>{scene.background=new THREE.Color(0x071321);house.visible=true;renderer.setClearColor(0x000000,1);document.getElementById('status').textContent='SYSTEM READY';});
+  say(mode==='ar'?'Passthrough engaged, sir.':'Welcome home, sir.');
+ }catch(e){say('Unable to start that reality mode. Check the Quest Browser permissions.')}
+}
+document.getElementById('enterVR').onclick=()=>switchReality('vr');
+document.getElementById('switchReality').onclick=()=>switchReality(house.visible?'ar':'vr');
+if(!navigator.xr)document.getElementById('status').textContent='OPEN IN META QUEST BROWSER FOR VR';
+renderer.setAnimationLoop(()=>{const t=performance.now()*.001;core.rotation.y=t*.35;core.rotation.x=Math.sin(t*.4)*.12;orb.scale.setScalar(1+Math.sin(t*2)*.035);if(!grabbedBy){tablet.position.y=1.35+Math.sin(t*1.3)*.025;tablet.rotation.z=Math.sin(t*.7)*.025}renderer.render(scene,camera)});
+addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight)});
+log('Say “Jarvis” to wake me, sir.');
+log('New systems online: security, suit bay, elevator and reactor controls.');
+</script>
+</body></html>
